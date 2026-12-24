@@ -24,7 +24,7 @@ struct Proc : juce::AudioProcessor
 {
     APVTS state { *this, nullptr, "state", layout() };
     Fet76 dsp;
-    std::atomic<float> meter { 0 };
+    std::atomic<float> meter { 0 }, inPeak { 0 }, outPeak { 0 };
 
     Proc() : AudioProcessor (BusesProperties().withInput ("In", juce::AudioChannelSet::stereo())
                                               .withOutput ("Out", juce::AudioChannelSet::stereo())) {}
@@ -46,9 +46,11 @@ struct Proc : juce::AudioProcessor
     {
         juce::ScopedNoDenormals nd;
         update();
+        inPeak = juce::jmax (inPeak.load(), b.getMagnitude (0, b.getNumSamples()));
         dsp.process (b.getWritePointer (0), b.getNumChannels() > 1 ? b.getWritePointer (1) : nullptr,
                      b.getNumSamples());
         meter = (float) dsp.gr;
+        outPeak = juce::jmax (outPeak.load(), b.getMagnitude (0, b.getNumSamples()));
     }
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -123,7 +125,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     std::unique_ptr<APVTS::SliderAttachment> att[5];
     juce::TextButton button[5];
     std::unique_ptr<juce::ParameterAttachment> ratioAtt;
-    float shown = 0;
+    float shown = 0, inDbShown = -60, outDbShown = -60;
 
     Editor (Proc& pr) : AudioProcessorEditor (pr), p (pr)
     {
@@ -152,11 +154,33 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         ratioAtt->sendInitialUpdate();
         setLookAndFeel (&look);
         knob[4].updateText();
-        setSize (760, 340);
+        setSize (860, 340);
         startTimerHz (30);
     }
     ~Editor() override { setLookAndFeel (nullptr); }
-    void timerCallback() override { shown += 0.35f * (p.meter.load() - shown); repaint (270, 14, 220, 130); }
+    void timerCallback() override
+    {
+        shown += 0.35f * (p.meter.load() - shown);
+        auto fall = [] (float& v, std::atomic<float>& peak)   // быстрый подъём, плавный спад
+        { v = juce::jmax (v - 1.2f, juce::Decibels::gainToDecibels (peak.exchange (0), -60.0f)); };
+        fall (inDbShown, p.inPeak);
+        fall (outDbShown, p.outPeak);
+        repaint();
+    }
+    void level (juce::Graphics& g, int x, const char* name, float db)
+    {
+        text (g, name, x - 12, 32, 48, 12, cream);
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle ((float) x, 56.0f, 24.0f, 244.0f, 4);
+        for (int i = 0; i < 40; ++i)   // 40 сегментов, от -48 до 0 dBFS
+        {
+            const float at = -48 + i * 1.2f;
+            auto col = at >= -3 ? juce::Colour (0xffe0392b) : at >= -12 ? amber : juce::Colour (0xff5fd068);
+            g.setColour (db > at ? col : col.withAlpha (0.12f));
+            g.fillRect (x + 4, 292 - i * 6, 16, 4);
+        }
+        text (g, db <= -59 ? juce::String ("-inf") : juce::String (juce::roundToInt (db)), x - 12, 304, 48, 12, amber);
+    }
 
     void text (juce::Graphics& g, const juce::String& s, int x, int y, int w, float size, juce::Colour col)
     {
@@ -171,15 +195,18 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         for (int y = 0; y < 340; y += 3)   // шлифованный металл
         {
             g.setColour (juce::Colours::white.withAlpha (0.025f));
-            g.drawHorizontalLine (y, 0, 760);
+            g.drawHorizontalLine (y, 0, 860);
         }
-        for (auto s : { juce::Point<float> (10, 10), { 740, 10 }, { 10, 320 }, { 740, 320 } })
+        for (auto s : { juce::Point<float> (10, 10), { 840, 10 }, { 10, 320 }, { 840, 320 } })
         {
             g.setColour (juce::Colour (0xff8b8e94));
             g.fillEllipse (s.x, s.y, 10, 10);
             g.setColour (dark);
             g.drawLine (s.x + 2, s.y + 8, s.x + 8, s.y + 2, 1.5f);
         }
+        level (g, 18, "IN", inDbShown);
+        level (g, 818, "OUT", outDbShown);
+        g.setOrigin (50, 0);   // середина панели
         text (g, "FET76", 40, 45, 190, 36, cream);
         text (g, "LIMITING AMPLIFIER", 40, 80, 190, 12, amber);
 
@@ -213,8 +240,8 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     {
         for (int i = 0; i < 5; ++i)
         {
-            knob[i].setBounds (20 + i * 144, 182, 144, 135);
-            button[i].setBounds (530 + i * 38, 66, 38, 32);
+            knob[i].setBounds (70 + i * 144, 182, 144, 135);
+            button[i].setBounds (580 + i * 38, 66, 38, 32);
         }
     }
 };
