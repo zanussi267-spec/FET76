@@ -10,8 +10,8 @@ static APVTS::ParameterLayout layout()
         p.add (std::make_unique<juce::AudioParameterFloat> (juce::ParameterID { id, 1 }, name,
                juce::NormalisableRange<float> (lo, hi, 0.1f), def));
     };
-    add ("in", "Input", 0, 48, 18);
-    add ("out", "Output", -24, 24, 0);
+    add ("in2", "Input", -60, 0, -30);      // -60 = тишина, 0 = максимум
+    add ("out2", "Output", -60, 0, -24);
     add ("att", "Attack", 1, 7, 3);
     add ("rel", "Release", 1, 7, 5);
     add ("hpf", "Post HPF", 19, 60, 19);   // 19 = выключен
@@ -31,7 +31,8 @@ struct Proc : juce::AudioProcessor
     float get (const char* id) { return state.getRawParameterValue (id)->load(); }
     void update()
     {
-        dsp.inDb = get ("in"); dsp.outDb = get ("out"); dsp.attack = get ("att");
+        auto db = [] (float v, float top) { return v <= -60 ? -200.0f : v + top; };
+        dsp.inDb = db (get ("in2"), 48); dsp.outDb = db (get ("out2"), 24); dsp.attack = get ("att");
         dsp.release = get ("rel"); dsp.hpfHz = get ("hpf"); dsp.ratioIdx = (int) get ("ratio");
     }
     void prepareToPlay (double sr, int) override { update(); dsp.prepare (sr); }
@@ -130,7 +131,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
 
     Editor (Proc& pr) : AudioProcessorEditor (pr), p (pr)
     {
-        const char* ids[] { "in", "out", "att", "rel", "hpf" };
+        const char* ids[] { "in2", "out2", "att", "rel", "hpf" };
         for (int i = 0; i < 5; ++i)
         {
             knob[i].setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
@@ -138,6 +139,9 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
             addAndMakeVisible (knob[i]);
             att[i] = std::make_unique<APVTS::SliderAttachment> (p.state, ids[i], knob[i]);
         }
+        for (int i = 0; i < 2; ++i)
+            knob[i].textFromValueFunction = [] (double v)
+            { return v <= -60 ? "-" + juce::String::fromUTF8 ("\xe2\x88\x9e") : juce::String (v, 1); };
         knob[4].textFromValueFunction = [] (double v)
         { return v < 20 ? juce::String ("OFF") : juce::String (juce::roundToInt (v)) + " Hz"; };
 
@@ -154,7 +158,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         }
         ratioAtt->sendInitialUpdate();
         setLookAndFeel (&look);
-        knob[4].updateText();
+        for (auto& k : knob) k.updateText();
         setSize (860, 340);
         startTimerHz (30);
     }
@@ -217,18 +221,18 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         g.setGradientFill ({ juce::Colour (0xfffff0c4), 380, 30, juce::Colour (0xffe0b566), 380, 140, false });
         g.fillRoundedRectangle (277, 21, 206, 116, 6);
         const juce::Point<float> c (380, 134);
-        auto angle = [] (float db) { return 0.8f - 1.6f * juce::jlimit (0.0f, 20.0f, db) / 20.0f; };
-        for (int db = 0; db <= 20; db += 5)
+        auto angle = [] (float db) { return -0.8f + 1.6f * (juce::jlimit (-20.0f, 3.0f, db) + 20.0f) / 23.0f; };
+        for (int db : { -20, -15, -10, -5, 0, 3 })
         {
             const float a = angle ((float) db);
             g.setColour (dark);
             g.drawLine ({ c.getPointOnCircumference (80, a), c.getPointOnCircumference (89, a) }, 1.5f);
             auto t = c.getPointOnCircumference (99, a);
-            text (g, juce::String (db), (int) t.x - 15, (int) t.y - 11, 30, 11, dark);
+            text (g, (db > 0 ? "+" : "") + juce::String (db), (int) t.x - 15, (int) t.y - 11, 30, 11, dark);
         }
         text (g, "GR  dB", 330, 82, 100, 13, dark);
         g.setColour (juce::Colour (0xffb0261c));
-        g.drawLine ({ c, c.getPointOnCircumference (88, angle (shown)) }, 2.0f);
+        g.drawLine ({ c, c.getPointOnCircumference (88, angle (-shown)) }, 2.0f);
         g.setColour (dark);
         g.fillEllipse (373, 126, 14, 11);
 
