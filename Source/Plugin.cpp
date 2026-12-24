@@ -46,7 +46,8 @@ struct Proc : juce::AudioProcessor
     {
         juce::ScopedNoDenormals nd;
         update();
-        inPeak = juce::jmax (inPeak.load(), b.getMagnitude (0, b.getNumSamples()));
+        inPeak = juce::jmax (inPeak.load(),   // уровень после ручки Input
+                             b.getMagnitude (0, b.getNumSamples()) * juce::Decibels::decibelsToGain (dsp.inDb));
         dsp.process (b.getWritePointer (0), b.getNumChannels() > 1 ? b.getWritePointer (1) : nullptr,
                      b.getNumSamples());
         meter = (float) dsp.gr;
@@ -167,15 +168,15 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         fall (outDbShown, p.outPeak);
         repaint();
     }
-    void level (juce::Graphics& g, int x, const char* name, float db)
+    void level (juce::Graphics& g, int x, const char* name, float db, float lo, float warm, float hot)
     {
         text (g, name, x - 12, 32, 48, 12, cream);
         g.setColour (juce::Colours::black);
         g.fillRoundedRectangle ((float) x, 56.0f, 24.0f, 244.0f, 4);
-        for (int i = 0; i < 40; ++i)   // 40 сегментов, от -48 до 0 dBFS
+        for (int i = 0; i < 40; ++i)   // 40 сегментов по 1.2 дБ
         {
-            const float at = -48 + i * 1.2f;
-            auto col = at >= -3 ? juce::Colour (0xffe0392b) : at >= -12 ? amber : juce::Colour (0xff5fd068);
+            const float at = lo + i * 1.2f;
+            auto col = at >= hot ? juce::Colour (0xffe0392b) : at >= warm ? amber : juce::Colour (0xff5fd068);
             g.setColour (db > at ? col : col.withAlpha (0.12f));
             g.fillRect (x + 4, 292 - i * 6, 16, 4);
         }
@@ -204,8 +205,8 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
             g.setColour (dark);
             g.drawLine (s.x + 2, s.y + 8, s.x + 8, s.y + 2, 1.5f);
         }
-        level (g, 18, "IN", inDbShown);
-        level (g, 818, "OUT", outDbShown);
+        level (g, 18, "IN", inDbShown, -36, -18, 0);     // жёлтый = выше порога
+        level (g, 818, "OUT", outDbShown, -48, -12, -3);
         g.setOrigin (50, 0);   // середина панели
         text (g, "FET76", 40, 45, 190, 36, cream);
         text (g, "LIMITING AMPLIFIER", 40, 80, 190, 12, amber);
