@@ -71,57 +71,151 @@ struct Proc : juce::AudioProcessor
     }
 };
 
+const juce::Colour cream (0xffeadfc4), amber (0xffffa436), dark (0xff17181b);
+
+struct Look : juce::LookAndFeel_V4
+{
+    Look()
+    {
+        setColour (juce::Slider::textBoxTextColourId, amber);
+        setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+        setColour (juce::TextButton::textColourOffId, cream);
+        setColour (juce::TextButton::textColourOnId, dark);
+    }
+    void drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
+                           float start, float end, juce::Slider&) override
+    {
+        const auto c = juce::Rectangle<int> (x, y, w, h).toFloat().getCentre();
+        const float r = juce::jmin (w, h) * 0.5f - 9, angle = start + pos * (end - start);
+        for (int i = 0; i <= 10; ++i)   // риски вокруг ручки
+        {
+            const float a = start + (end - start) * i / 10.0f;
+            g.setColour (cream.withAlpha (0.6f));
+            g.drawLine ({ c.getPointOnCircumference (r + 3, a), c.getPointOnCircumference (r + 8, a) }, 1.3f);
+        }
+        auto circle = [&] (float rad) { return juce::Rectangle<float> (rad * 2, rad * 2).withCentre (c); };
+        g.setColour (juce::Colours::black.withAlpha (0.5f));
+        g.fillEllipse (circle (r).translated (0, 4));
+        g.setGradientFill ({ juce::Colour (0xff4a4c52), c.x, c.y - r, juce::Colour (0xff0d0e10), c.x, c.y + r, false });
+        g.fillEllipse (circle (r));
+        g.setGradientFill ({ juce::Colour (0xffe8eaec), c.x - r * 0.5f, c.y - r * 0.6f,
+                             juce::Colour (0xff74777d), c.x + r * 0.5f, c.y + r * 0.6f, false });
+        g.fillEllipse (circle (r * 0.7f));
+        g.setColour (dark);
+        g.drawLine ({ c.getPointOnCircumference (r * 0.2f, angle), c.getPointOnCircumference (r * 0.68f, angle) }, 3.5f);
+    }
+    void drawButtonBackground (juce::Graphics& g, juce::Button& b, const juce::Colour&, bool over, bool) override
+    {
+        auto a = b.getLocalBounds().toFloat().reduced (1.5f);
+        auto col = b.getToggleState() ? amber : juce::Colour (0xff34363c);
+        g.setColour (over ? col.brighter (0.15f) : col);
+        g.fillRoundedRectangle (a, 4);
+        g.setColour (juce::Colours::black);
+        g.drawRoundedRectangle (a, 4, 1.5f);
+    }
+};
+
 struct Editor : juce::AudioProcessorEditor, juce::Timer
 {
+    Look look;
     Proc& p;
     juce::Slider knob[5];
-    juce::Label label[5];
-    juce::ComboBox ratio;
     std::unique_ptr<APVTS::SliderAttachment> att[5];
-    std::unique_ptr<APVTS::ComboBoxAttachment> ratioAtt;
+    juce::TextButton button[5];
+    std::unique_ptr<juce::ParameterAttachment> ratioAtt;
     float shown = 0;
 
     Editor (Proc& pr) : AudioProcessorEditor (pr), p (pr)
     {
         const char* ids[] { "in", "out", "att", "rel", "hpf" };
-        const char* names[] { "INPUT", "OUTPUT", "ATTACK", "RELEASE", "POST HPF" };
         for (int i = 0; i < 5; ++i)
         {
             knob[i].setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             knob[i].setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 18);
             addAndMakeVisible (knob[i]);
-            label[i].setText (names[i], juce::dontSendNotification);
-            label[i].setJustificationType (juce::Justification::centred);
-            addAndMakeVisible (label[i]);
             att[i] = std::make_unique<APVTS::SliderAttachment> (p.state, ids[i], knob[i]);
         }
         knob[4].textFromValueFunction = [] (double v)
         { return v < 20 ? juce::String ("OFF") : juce::String (juce::roundToInt (v)) + " Hz"; };
+
+        ratioAtt = std::make_unique<juce::ParameterAttachment> (*p.state.getParameter ("ratio"),
+            [this] (float v) { button[juce::roundToInt (v)].setToggleState (true, juce::dontSendNotification); });
+        const char* names[] { "4", "8", "12", "20", "ALL" };
+        for (int i = 0; i < 5; ++i)
+        {
+            button[i].setButtonText (names[i]);
+            button[i].setRadioGroupId (1);
+            button[i].setClickingTogglesState (true);
+            button[i].onClick = [this, i] { if (button[i].getToggleState()) ratioAtt->setValueAsCompleteGesture ((float) i); };
+            addAndMakeVisible (button[i]);
+        }
+        ratioAtt->sendInitialUpdate();
+        setLookAndFeel (&look);
         knob[4].updateText();
-        ratio.addItemList ({ "4:1", "8:1", "12:1", "20:1", "All" }, 1);
-        addAndMakeVisible (ratio);
-        ratioAtt = std::make_unique<APVTS::ComboBoxAttachment> (p.state, "ratio", ratio);
-        setSize (620, 230);
+        setSize (760, 340);
         startTimerHz (30);
     }
-    void timerCallback() override { shown += 0.4f * (p.meter.load() - shown); repaint(); }
+    ~Editor() override { setLookAndFeel (nullptr); }
+    void timerCallback() override { shown += 0.35f * (p.meter.load() - shown); repaint (270, 14, 220, 130); }
+
+    void text (juce::Graphics& g, const juce::String& s, int x, int y, int w, float size, juce::Colour col)
+    {
+        g.setColour (col);
+        g.setFont (juce::Font (juce::FontOptions (size, juce::Font::bold)));
+        g.drawText (s, x, y, w, 22, juce::Justification::centred);
+    }
     void paint (juce::Graphics& g) override
     {
-        g.fillAll (juce::Colour (0xff222325));
-        g.setColour (juce::Colours::white);
-        g.drawText ("FET76", 16, 10, 100, 24, juce::Justification::left);
-        g.drawText ("GR " + juce::String (shown, 1) + " dB", 140, 188, 100, 20, juce::Justification::left);
-        g.setColour (juce::Colours::black);  g.fillRect (245, 192, 355, 12);
-        g.setColour (juce::Colours::orange); g.fillRect (245.0f, 192.0f, 355.0f * juce::jmin (1.0f, shown / 30), 12.0f);
+        g.setGradientFill ({ juce::Colour (0xff2e3035), 0, 0, dark, 0, 340, false });
+        g.fillAll();
+        for (int y = 0; y < 340; y += 3)   // шлифованный металл
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.025f));
+            g.drawHorizontalLine (y, 0, 760);
+        }
+        for (auto s : { juce::Point<float> (10, 10), { 740, 10 }, { 10, 320 }, { 740, 320 } })
+        {
+            g.setColour (juce::Colour (0xff8b8e94));
+            g.fillEllipse (s.x, s.y, 10, 10);
+            g.setColour (dark);
+            g.drawLine (s.x + 2, s.y + 8, s.x + 8, s.y + 2, 1.5f);
+        }
+        text (g, "FET76", 40, 45, 190, 36, cream);
+        text (g, "LIMITING AMPLIFIER", 40, 80, 190, 12, amber);
+
+        // стрелочный индикатор подавления
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (270, 14, 220, 130, 10);
+        g.setGradientFill ({ juce::Colour (0xfffff0c4), 380, 30, juce::Colour (0xffe0b566), 380, 140, false });
+        g.fillRoundedRectangle (277, 21, 206, 116, 6);
+        const juce::Point<float> c (380, 134);
+        auto angle = [] (float db) { return 0.8f - 1.6f * juce::jlimit (0.0f, 20.0f, db) / 20.0f; };
+        for (int db = 0; db <= 20; db += 5)
+        {
+            const float a = angle ((float) db);
+            g.setColour (dark);
+            g.drawLine ({ c.getPointOnCircumference (80, a), c.getPointOnCircumference (89, a) }, 1.5f);
+            auto t = c.getPointOnCircumference (99, a);
+            text (g, juce::String (db), (int) t.x - 15, (int) t.y - 11, 30, 11, dark);
+        }
+        text (g, "GR  dB", 330, 82, 100, 13, dark);
+        g.setColour (juce::Colour (0xffb0261c));
+        g.drawLine ({ c, c.getPointOnCircumference (88, angle (shown)) }, 2.0f);
+        g.setColour (dark);
+        g.fillEllipse (373, 126, 14, 11);
+
+        text (g, "RATIO", 530, 40, 190, 13, cream);
+        const char* names[] { "INPUT", "OUTPUT", "ATTACK", "RELEASE", "POST HPF" };
+        for (int i = 0; i < 5; ++i)
+            text (g, names[i], 20 + i * 144, 158, 144, 14, cream);
     }
     void resized() override
     {
         for (int i = 0; i < 5; ++i)
         {
-            label[i].setBounds (10 + i * 120, 40, 120, 20);
-            knob[i].setBounds (10 + i * 120, 62, 120, 110);
+            knob[i].setBounds (20 + i * 144, 182, 144, 135);
+            button[i].setBounds (530 + i * 38, 66, 38, 32);
         }
-        ratio.setBounds (16, 186, 100, 24);
     }
 };
 
