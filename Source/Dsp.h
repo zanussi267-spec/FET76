@@ -2,11 +2,43 @@
 #include <algorithm>
 #include <cmath>
 
+// Режим WARM: мягкое насыщение параллельно основному сигналу.
+struct Warm
+{
+    struct Pole   // простой ФНЧ 6 дБ/окт
+    {
+        double a = 1, z = 0;
+        void set (double hz, double fs) { a = 1 - std::exp (-6.283185307 * hz / fs); z = 0; }
+        double lp (double x) { return z += a * (x - z); }
+        double hp (double x) { return x - lp (x); }
+    };
+    Pole in1, in2, inLp, out1, out2, outLp, air;
+
+    void prepare (double fs)
+    {
+        in1.set (220, fs); in2.set (220, fs); inLp.set (2500, fs);     // что насыщаем
+        out1.set (150, fs); out2.set (150, fs); outLp.set (9000, fs);  // где звучат гармоники
+        air.set (7000, fs);                                            // смягчение верха
+    }
+    double process (double x)
+    {
+        const double s = inLp.lp (in2.hp (in1.hp (x)));   // бас и верх почти не попадают
+        const double drive = 1.8, bias = 0.2, t = std::tanh (bias);   // bias даёт 2-ю гармонику
+        const double sat = (std::tanh (drive * s + bias) - t) / (drive * (1 - t * t));
+        const double h = outLp.lp (out2.hp (out1.hp (sat - s)));      // только добавка, без DC и низа
+        const double y = x + h;
+        return y - 0.11 * air.hp (y);             // около -1 дБ на самом верху
+    }
+};
+
 // Компрессор в стиле 1176: фиксированный порог, детектор по выходу (feedback).
 struct Fet76
 {
     float inDb = 18, outDb = 0, attack = 3, release = 5, hpfHz = 19;
     int ratioIdx = 0;              // 4, 8, 12, 20, All
+    bool warm = false;
+    double warmMix = 0;
+    Warm sat[2];
     double fs = 44100, gr = 0;     // gr = подавление в дБ
     double s1[2] {}, s2[2] {}, inG = 1, outG = 1;
 
@@ -14,6 +46,8 @@ struct Fet76
     {
         fs = sr; gr = 0;
         for (int c = 0; c < 2; ++c) s1[c] = s2[c] = 0;
+        for (auto& w : sat) w.prepare (sr);
+        warmMix = warm ? 1 : 0;
         inG = std::pow (10.0, inDb / 20); outG = std::pow (10.0, outDb / 20);
     }
 
@@ -51,10 +85,13 @@ struct Fet76
 
             const double gain = std::pow (10.0, -gr / 20);
             const double drive = all ? 1.8 : 0.5;       // All = больше грязи
+            warmMix += sm * ((warm ? 1.0 : 0.0) - warmMix);   // плавно, без щелчков
+            if (! warm && warmMix < 1e-6) warmMix = 0;
 
             for (int c = 0; c < (r ? 2 : 1); ++c)
             {
                 double y = std::tanh (x[c] * gain * drive) / drive;
+                y += warmMix * (sat[c].process (y) - y);     // при DEFAULT y не меняется
                 const double hp = (y - (R + g) * s1[c] - s2[c]) * d;
                 const double v1 = g * hp, bp = v1 + s1[c]; s1[c] = bp + v1;
                 const double v2 = g * bp, lp = v2 + s2[c]; s2[c] = lp + v2;

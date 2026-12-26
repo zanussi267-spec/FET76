@@ -17,6 +17,7 @@ static APVTS::ParameterLayout layout()
     add ("hpf", "Post HPF", 19, 60, 19);   // 19 = выключен
     p.add (std::make_unique<juce::AudioParameterChoice> (juce::ParameterID { "ratio", 1 }, "Ratio",
            juce::StringArray { "4:1", "8:1", "12:1", "20:1", "All" }, 0));
+    p.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID { "warm", 1 }, "Warm", false));
     return p;
 }
 
@@ -34,6 +35,7 @@ struct Proc : juce::AudioProcessor
         auto db = [] (float v, float top) { return v <= -60 ? -200.0f : v + top; };
         dsp.inDb = db (get ("in2"), 48); dsp.outDb = db (get ("out2"), 24); dsp.attack = get ("att");
         dsp.release = get ("rel"); dsp.hpfHz = get ("hpf"); dsp.ratioIdx = (int) get ("ratio");
+        dsp.warm = get ("warm") > 0.5f;
     }
     void prepareToPlay (double sr, int) override { update(); dsp.prepare (sr); }
     void releaseResources() override {}
@@ -119,6 +121,22 @@ struct Look : juce::LookAndFeel_V4
     }
 };
 
+// Тумблер: вверх = DEFAULT, вниз = WARM
+struct WarmSwitch : juce::Button
+{
+    WarmSwitch() : juce::Button ("Warm") { setClickingTogglesState (true); }
+    void paintButton (juce::Graphics& g, bool, bool) override
+    {
+        const bool on = getToggleState();
+        g.setColour (juce::Colours::black);
+        g.fillRoundedRectangle (4, 2, 20, 48, 10);
+        g.setColour (on ? amber : juce::Colour (0xffc9ccd1));
+        g.fillEllipse (2, on ? 26.0f : 2.0f, 24, 24);
+        g.setColour (dark);
+        g.fillEllipse (10, on ? 34.0f : 10.0f, 8, 8);
+    }
+};
+
 struct Editor : juce::AudioProcessorEditor, juce::Timer
 {
     Look look;
@@ -126,6 +144,8 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     juce::Slider knob[5];
     std::unique_ptr<APVTS::SliderAttachment> att[5];
     juce::TextButton button[5];
+    WarmSwitch warmSwitch;
+    std::unique_ptr<APVTS::ButtonAttachment> warmAtt;
     std::unique_ptr<juce::ParameterAttachment> ratioAtt;
     float shown = 0, inDbShown = -60, outDbShown = -60;
 
@@ -157,6 +177,8 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
             addAndMakeVisible (button[i]);
         }
         ratioAtt->sendInitialUpdate();
+        addAndMakeVisible (warmSwitch);
+        warmAtt = std::make_unique<APVTS::ButtonAttachment> (p.state, "warm", warmSwitch);
         setLookAndFeel (&look);
         for (auto& k : knob) k.updateText();
         setSize (860, 340);
@@ -236,6 +258,8 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
         g.setColour (dark);
         g.fillEllipse (373, 126, 14, 11);
 
+        text (g, "DEFAULT", 210, 30, 60, 11, cream);
+        text (g, "WARM", 210, 108, 60, 11, amber);
         text (g, "RATIO", 530, 40, 190, 13, cream);
         const char* names[] { "INPUT", "OUTPUT", "ATTACK", "RELEASE", "POST HPF" };
         for (int i = 0; i < 5; ++i)
@@ -243,6 +267,7 @@ struct Editor : juce::AudioProcessorEditor, juce::Timer
     }
     void resized() override
     {
+        warmSwitch.setBounds (276, 54, 28, 52);
         for (int i = 0; i < 5; ++i)
         {
             knob[i].setBounds (70 + i * 144, 182, 144, 135);
